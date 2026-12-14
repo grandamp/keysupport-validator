@@ -16,7 +16,17 @@ class PivReader(private val isoDep: IsoDep) {
 
     companion object {
         private const val TAG = "PivReader"
-        private val PIV_APPLET_AID = byteArrayOf(
+        private val PIV_RID_PREFIX = byteArrayOf(
+            0xA0.toByte(), 0x00.toByte(), 0x00.toByte(), 0x03.toByte(), 0x08.toByte()
+        )
+        // Standard 9-byte NIST SP 800-73 PIV AID
+        private val PIV_APPLET_AID_9 = byteArrayOf(
+            0x00.toByte(), 0xA4.toByte(), 0x04.toByte(), 0x00.toByte(), 0x09.toByte(),
+            0xA0.toByte(), 0x00.toByte(), 0x00.toByte(), 0x03.toByte(), 0x08.toByte(),
+            0x00.toByte(), 0x00.toByte(), 0x10.toByte(), 0x00.toByte()
+        )
+        // 11-byte PIV AID (includes PIX version 01 00) as fallback
+        private val PIV_APPLET_AID_11 = byteArrayOf(
             0x00.toByte(), 0xA4.toByte(), 0x04.toByte(), 0x00.toByte(), 0x0B.toByte(),
             0xA0.toByte(), 0x00.toByte(), 0x00.toByte(), 0x03.toByte(), 0x08.toByte(),
             0x00.toByte(), 0x00.toByte(), 0x10.toByte(), 0x00.toByte(), 0x01.toByte(),
@@ -38,11 +48,19 @@ class PivReader(private val isoDep: IsoDep) {
         try {
             isoDep.timeout = 5000
 
-            val selectResponse = transceive(PIV_APPLET_AID)
-            if (!isSuccess(selectResponse)) {
-                throw Exception("Failed to select PIV Applet: ${toHex(selectResponse)}")
+            if (isPivImplicitlySelected(isoDep.historicalBytes)) {
+                Log.d(TAG, "PIV Applet implicitly selected via historical bytes")
+            } else {
+                var selectResponse = transceive(PIV_APPLET_AID_9)
+                if (!isSuccess(selectResponse)) {
+                    Log.d(TAG, "9-byte PIV SELECT failed (${toHex(selectResponse)}), trying 11-byte AID")
+                    selectResponse = transceive(PIV_APPLET_AID_11)
+                    if (!isSuccess(selectResponse)) {
+                        throw Exception("Failed to select PIV Applet: ${toHex(selectResponse)}")
+                    }
+                }
+                Log.d(TAG, "PIV Applet selected successfully")
             }
-            Log.d(TAG, "PIV Applet selected successfully")
 
             var certResponse = transceive(GET_DATA_CARD_AUTH)
             if (!isSuccess(certResponse)) {
@@ -60,6 +78,33 @@ class PivReader(private val isoDep: IsoDep) {
             // Wait, we can't reconnect easily without losing applet selection state.
             // I'll comment out close() here, but we should close it in MainActivity.
         }
+    }
+
+    private fun isPivImplicitlySelected(historicalBytes: ByteArray?): Boolean {
+        if (historicalBytes == null || historicalBytes.isEmpty()) return false
+        // ISO 7816-4 category indicator 0x80: COMPACT-TLV data objects
+        if (historicalBytes[0] != 0x80.toByte()) return false
+        var idx = 1
+        while (idx < historicalBytes.size) {
+            val tagLen = historicalBytes[idx].toInt() and 0xFF
+            val tag = tagLen and 0xF0
+            val len = tagLen and 0x0F
+            idx++
+            if (idx + len > historicalBytes.size) break
+            // Tag 0xF_ in COMPACT-TLV: implicitly selected application AID
+            if (tag == 0xF0 && len >= PIV_RID_PREFIX.size) {
+                var matches = true
+                for (i in PIV_RID_PREFIX.indices) {
+                    if (historicalBytes[idx + i] != PIV_RID_PREFIX[i]) {
+                        matches = false
+                        break
+                    }
+                }
+                if (matches) return true
+            }
+            idx += len
+        }
+        return false
     }
     
     fun performPoP(cert: X509Certificate): Boolean {
