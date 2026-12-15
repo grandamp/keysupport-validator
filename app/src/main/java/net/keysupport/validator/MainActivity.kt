@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                     }
 
                     val base64Cert = Base64.encodeToString(certBytes, Base64.NO_WRAP)
-                    val request = VssRequest(validationPolicyId = "2.16.840.1.101.10.2.18.2.2.1", x509Certificate = base64Cert)
+                    val request = VssRequest(validationPolicyId = "1.3.6.1.4.1.15599.10.10", x509Certificate = base64Cert)
                     val checkDate = java.util.Date()
 
                     val response = try {
