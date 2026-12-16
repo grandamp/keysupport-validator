@@ -12,7 +12,10 @@ import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 import java.util.zip.GZIPInputStream
 
-class PivReader(private val isoDep: IsoDep) {
+class PivReader(
+    private val isoDep: IsoDep,
+    private val algorithmResolver: PivAlgorithmResolver = DefaultPivAlgorithmResolver
+) {
 
     companion object {
         private const val TAG = "PivReader"
@@ -112,51 +115,38 @@ class PivReader(private val isoDep: IsoDep) {
         val nonce = ByteArray(64)
         SecureRandom().nextBytes(nonce)
 
-        val algRef: Byte
-        val challengeBlock: ByteArray
-        val sigAlg: String
+        val pivAlg = algorithmResolver.resolve(pubKey)
+        val algRef: Byte = pivAlg.algId
+        val sigAlg: String = pivAlg.jcaSignatureAlgorithm
+            ?: throw Exception("Algorithm ${pivAlg.displayName} does not support signing")
 
-        if (pubKey is RSAPublicKey) {
-            val bitLen = pubKey.modulus.bitLength()
-            val keyBytes = bitLen / 8
-            val md = MessageDigest.getInstance("SHA-256")
-            val hash = md.digest(nonce)
-            sigAlg = "SHA256withRSA"
-            
-            algRef = when (bitLen) {
-                2048 -> 0x07.toByte() // 0x07 is RSA 2048 in PIV
-                3072 -> 0x05.toByte() // Note: 3072 is typically 0x05 in some specs, but let's check
-                else -> throw Exception("Unsupported RSA key size: $bitLen")
+        val challengeBlock: ByteArray = when (pivAlg) {
+            ClassicalPivAlgorithm.RSA_2048,
+            ClassicalPivAlgorithm.RSA_3072,
+            ClassicalPivAlgorithm.RSA_4096 -> {
+                val bitLen = (pubKey as RSAPublicKey).modulus.bitLength()
+                val keyBytes = bitLen / 8
+                val hash = MessageDigest.getInstance("SHA-256").digest(nonce)
+                val digestInfo = intArrayOf(
+                    0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+                ).map { it.toByte() }.toByteArray() + hash
+
+                ByteArray(keyBytes).apply {
+                    this[0] = 0x00
+                    this[1] = 0x01
+                    for (i in 2 until keyBytes - digestInfo.size - 1) {
+                        this[i] = 0xFF.toByte()
+                    }
+                    this[keyBytes - digestInfo.size - 1] = 0x00
+                    System.arraycopy(digestInfo, 0, this, keyBytes - digestInfo.size, digestInfo.size)
+                }
             }
-            
-            val digestInfo = intArrayOf(
-                0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
-            ).map { it.toByte() }.toByteArray() + hash
-            
-            challengeBlock = ByteArray(keyBytes)
-            challengeBlock[0] = 0x00
-            challengeBlock[1] = 0x01
-            for (i in 2 until keyBytes - digestInfo.size - 1) {
-                challengeBlock[i] = 0xFF.toByte()
-            }
-            challengeBlock[keyBytes - digestInfo.size - 1] = 0x00
-            System.arraycopy(digestInfo, 0, challengeBlock, keyBytes - digestInfo.size, digestInfo.size)
-            
-        } else if (pubKey is ECPublicKey) {
-            val fieldSize = pubKey.params.curve.field.fieldSize
-            if (fieldSize <= 256) {
-                algRef = 0x11.toByte()
-                val md = MessageDigest.getInstance("SHA-256")
-                challengeBlock = md.digest(nonce)
-                sigAlg = "SHA256withECDSA"
-            } else {
-                algRef = 0x14.toByte()
-                val md = MessageDigest.getInstance("SHA-384")
-                challengeBlock = md.digest(nonce)
-                sigAlg = "SHA384withECDSA"
-            }
-        } else {
-            throw Exception("Unsupported key type: ${pubKey.algorithm}")
+            ClassicalPivAlgorithm.ECC_P256 -> MessageDigest.getInstance("SHA-256").digest(nonce)
+            ClassicalPivAlgorithm.ECC_P384 -> MessageDigest.getInstance("SHA-384").digest(nonce)
+            PqcPivAlgorithm.ML_DSA_44,
+            PqcPivAlgorithm.ML_DSA_65,
+            PqcPivAlgorithm.ML_DSA_87 -> nonce
+            else -> throw Exception("Unsupported key type for PoP: ${pivAlg.displayName}")
         }
 
         val tlv = ByteArrayOutputStream()
@@ -182,7 +172,11 @@ class PivReader(private val isoDep: IsoDep) {
         
         val sigBytes = extractSignatureFrom7C(resp)
         
-        val sig = Signature.getInstance(sigAlg)
+        val sig = try {
+            Signature.getInstance(sigAlg)
+        } catch (e: java.security.NoSuchAlgorithmException) {
+            if (sigAlg.startsWith("ML-DSA")) Signature.getInstance("ML-DSA") else throw e
+        }
         sig.initVerify(pubKey)
         sig.update(nonce)
         return sig.verify(sigBytes)
