@@ -1,5 +1,8 @@
 package net.keysupport.validator
 
+import net.keysupport.validator.nfc.DefaultPivAlgorithmResolver
+import net.keysupport.validator.nfc.PqcPivAlgorithm
+import java.security.PublicKey
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
@@ -26,13 +29,7 @@ object CredentialDetails {
         parsedDn.firstOrNull { it.first == "C" }?.let { rows.add(CredentialRow("COUNTRY", it.second)) }
 
         // Key Info
-        val pubKey = cert.publicKey
-        val keyDesc = when (pubKey) {
-            is RSAPublicKey -> "RSA ${pubKey.modulus.bitLength()}"
-            is ECPublicKey -> "ECC P-${pubKey.params.curve.field.fieldSize}"
-            else -> pubKey.algorithm
-        }
-        rows.add(CredentialRow("KEY", keyDesc))
+        rows.add(CredentialRow("KEY", describePublicKey(cert.publicKey)))
 
         // Validity Dates
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm 'UTC'", Locale.US)
@@ -46,6 +43,29 @@ object CredentialDetails {
         }
 
         return rows
+    }
+
+    internal fun describePublicKey(pubKey: PublicKey): String {
+        return when (pubKey) {
+            is RSAPublicKey -> "RSA ${pubKey.modulus.bitLength()}"
+            is ECPublicKey -> {
+                val curveLabel = when (val bits = pubKey.params.curve.field.fieldSize) {
+                    256 -> "P-256"
+                    384 -> "P-384"
+                    521 -> "P-521"
+                    else -> "$bits-bit"
+                }
+                "ECC $curveLabel"
+            }
+            else -> {
+                runCatching { DefaultPivAlgorithmResolver.resolve(pubKey).displayName }
+                    .getOrElse {
+                        val spkiOid = DefaultPivAlgorithmResolver.extractSpkiAlgorithmOid(pubKey.encoded)
+                        PqcPivAlgorithm.entries.firstOrNull { it.oid == spkiOid }?.displayName
+                            ?: pubKey.algorithm
+                    }
+            }
+        }
     }
 
     private fun parseDn(dn: String): List<Pair<String, String>> {
