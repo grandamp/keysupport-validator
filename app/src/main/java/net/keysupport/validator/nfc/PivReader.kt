@@ -70,7 +70,7 @@ class PivReader(
     fun readCardAuthCertificate(): ByteArray {
         isoDep.connect()
         try {
-            isoDep.timeout = 5000
+            isoDep.timeout = 10000
 
             if (isPivImplicitlySelected(isoDep.historicalBytes)) {
                 Log.d(TAG, "PIV Applet implicitly selected via historical bytes")
@@ -89,7 +89,7 @@ class PivReader(
             // Prefer NIST SP 800-73-5 PQC Card Auth container (5F C1 27, keyRef 0x99),
             // falling back to classical/Yubico Beta Card Auth container (5F C1 01, keyRef 0x9E).
             var certResponse = transceive(GET_DATA_PQC_CARD_AUTH)
-            if (!isSuccess(certResponse)) {
+            if (!isSuccess(certResponse) && !isDataNotFound(certResponse)) {
                 certResponse = transceive(GET_DATA_PQC_CARD_AUTH_NO_LE)
             }
             if (isSuccess(certResponse)) {
@@ -372,6 +372,12 @@ class PivReader(
             }
         }
         return result.toByteArray()
+    }
+
+    private fun isDataNotFound(response: ByteArray): Boolean {
+        if (response.size < 2) return false
+        return response[response.size - 2] == 0x6A.toByte() &&
+            response[response.size - 1] == 0x82.toByte()
     }
 
     private fun isSuccess(response: ByteArray): Boolean {
