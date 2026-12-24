@@ -28,26 +28,35 @@ class PivAlgorithmTest {
 
     @Test
     fun pqcAlgorithms_haveExpectedIdsAndOids() {
-        assertEquals(0xE2.toByte(), PqcPivAlgorithm.ML_DSA_44.algId)
+        assertEquals(0x17.toByte(), PqcPivAlgorithm.ML_DSA_44.algId)
+        assertEquals(0xE2.toByte(), PqcPivAlgorithm.ML_DSA_44.legacyAlgId)
         assertEquals("2.16.840.1.101.3.4.3.17", PqcPivAlgorithm.ML_DSA_44.oid)
         assertEquals("ML-DSA-44", PqcPivAlgorithm.ML_DSA_44.jcaSignatureAlgorithm)
         assertTrue(PqcPivAlgorithm.ML_DSA_44.isPostQuantum)
 
-        assertEquals(0xE3.toByte(), PqcPivAlgorithm.ML_DSA_65.algId)
+        assertEquals(0x18.toByte(), PqcPivAlgorithm.ML_DSA_65.algId)
+        assertEquals(0xE3.toByte(), PqcPivAlgorithm.ML_DSA_65.legacyAlgId)
         assertEquals("2.16.840.1.101.3.4.3.18", PqcPivAlgorithm.ML_DSA_65.oid)
 
-        assertEquals(0xE4.toByte(), PqcPivAlgorithm.ML_DSA_87.algId)
+        assertEquals(0x19.toByte(), PqcPivAlgorithm.ML_DSA_87.algId)
+        assertEquals(0xE4.toByte(), PqcPivAlgorithm.ML_DSA_87.legacyAlgId)
         assertEquals("2.16.840.1.101.3.4.3.19", PqcPivAlgorithm.ML_DSA_87.oid)
 
-        assertEquals(0xE5.toByte(), PqcPivAlgorithm.ML_KEM_512.algId)
+        assertEquals(0x1A.toByte(), PqcPivAlgorithm.ML_KEM_512.algId)
+        assertEquals(0xE5.toByte(), PqcPivAlgorithm.ML_KEM_512.legacyAlgId)
         assertEquals("2.16.840.1.101.3.4.4.1", PqcPivAlgorithm.ML_KEM_512.oid)
         assertNull(PqcPivAlgorithm.ML_KEM_512.jcaSignatureAlgorithm)
+        assertNull(PqcPivAlgorithm.ML_KEM_512.cakCipherSuiteId)
 
-        assertEquals(0xE6.toByte(), PqcPivAlgorithm.ML_KEM_768.algId)
+        assertEquals(0x1B.toByte(), PqcPivAlgorithm.ML_KEM_768.algId)
+        assertEquals(0xE6.toByte(), PqcPivAlgorithm.ML_KEM_768.legacyAlgId)
+        assertEquals(0x21.toByte(), PqcPivAlgorithm.ML_KEM_768.cakCipherSuiteId)
         assertEquals("2.16.840.1.101.3.4.4.2", PqcPivAlgorithm.ML_KEM_768.oid)
         assertNull(PqcPivAlgorithm.ML_KEM_768.jcaSignatureAlgorithm)
 
-        assertEquals(0xE7.toByte(), PqcPivAlgorithm.ML_KEM_1024.algId)
+        assertEquals(0x1C.toByte(), PqcPivAlgorithm.ML_KEM_1024.algId)
+        assertEquals(0xE7.toByte(), PqcPivAlgorithm.ML_KEM_1024.legacyAlgId)
+        assertEquals(0x22.toByte(), PqcPivAlgorithm.ML_KEM_1024.cakCipherSuiteId)
         assertEquals("2.16.840.1.101.3.4.4.3", PqcPivAlgorithm.ML_KEM_1024.oid)
         assertNull(PqcPivAlgorithm.ML_KEM_1024.jcaSignatureAlgorithm)
     }

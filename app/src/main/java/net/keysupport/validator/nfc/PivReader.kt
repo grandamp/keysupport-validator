@@ -1,6 +1,8 @@
 package net.keysupport.validator.nfc
 
+import android.annotation.SuppressLint
 import android.nfc.tech.IsoDep
+import android.os.Build
 import android.util.Log
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -11,6 +13,7 @@ import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 import java.util.zip.GZIPInputStream
+import javax.crypto.KEM
 
 class PivReader(
     private val isoDep: IsoDep,
@@ -35,6 +38,15 @@ class PivReader(
             0x00.toByte(), 0x00.toByte(), 0x10.toByte(), 0x00.toByte(), 0x01.toByte(),
             0x00.toByte()
         )
+        private val GET_DATA_PQC_CARD_AUTH = byteArrayOf(
+            0x00.toByte(), 0xCB.toByte(), 0x3F.toByte(), 0xFF.toByte(), 0x05.toByte(),
+            0x5C.toByte(), 0x03.toByte(), 0x5F.toByte(), 0xC1.toByte(), 0x27.toByte(),
+            0x00.toByte()
+        )
+        private val GET_DATA_PQC_CARD_AUTH_NO_LE = byteArrayOf(
+            0x00.toByte(), 0xCB.toByte(), 0x3F.toByte(), 0xFF.toByte(), 0x05.toByte(),
+            0x5C.toByte(), 0x03.toByte(), 0x5F.toByte(), 0xC1.toByte(), 0x27.toByte()
+        )
         private val GET_DATA_CARD_AUTH = byteArrayOf(
             0x00.toByte(), 0xCB.toByte(), 0x3F.toByte(), 0xFF.toByte(), 0x05.toByte(),
             0x5C.toByte(), 0x03.toByte(), 0x5F.toByte(), 0xC1.toByte(), 0x01.toByte(),
@@ -44,7 +56,16 @@ class PivReader(
             0x00.toByte(), 0xCB.toByte(), 0x3F.toByte(), 0xFF.toByte(), 0x05.toByte(),
             0x5C.toByte(), 0x03.toByte(), 0x5F.toByte(), 0xC1.toByte(), 0x01.toByte()
         )
+        private val GET_DATA_CHUID = byteArrayOf(
+            0x00.toByte(), 0xCB.toByte(), 0x3F.toByte(), 0xFF.toByte(), 0x05.toByte(),
+            0x5C.toByte(), 0x03.toByte(), 0x5F.toByte(), 0xC1.toByte(), 0x02.toByte(),
+            0x00.toByte()
+        )
+        private const val KEY_REF_CARD_AUTH: Byte = 0x9E.toByte()
+        private const val KEY_REF_PQC_CARD_AUTH: Byte = 0x99.toByte()
     }
+
+    private var cardAuthKeyRef: Byte = KEY_REF_CARD_AUTH
 
     fun readCardAuthCertificate(): ByteArray {
         isoDep.connect()
@@ -65,12 +86,25 @@ class PivReader(
                 Log.d(TAG, "PIV Applet selected successfully")
             }
 
-            var certResponse = transceive(GET_DATA_CARD_AUTH)
+            // Prefer NIST SP 800-73-5 PQC Card Auth container (5F C1 27, keyRef 0x99),
+            // falling back to classical/Yubico Beta Card Auth container (5F C1 01, keyRef 0x9E).
+            var certResponse = transceive(GET_DATA_PQC_CARD_AUTH)
             if (!isSuccess(certResponse)) {
-                certResponse = transceive(GET_DATA_CARD_AUTH_NO_LE)
+                certResponse = transceive(GET_DATA_PQC_CARD_AUTH_NO_LE)
+            }
+            if (isSuccess(certResponse)) {
+                cardAuthKeyRef = KEY_REF_PQC_CARD_AUTH
+                Log.d(TAG, "Read PQC CardAuth certificate from 5F C1 27 (keyRef=0x99)")
+            } else {
+                certResponse = transceive(GET_DATA_CARD_AUTH)
                 if (!isSuccess(certResponse)) {
-                    throw Exception("Failed to get CardAuth certificate: ${toHex(certResponse.takeLast(2).toByteArray())}")
+                    certResponse = transceive(GET_DATA_CARD_AUTH_NO_LE)
+                    if (!isSuccess(certResponse)) {
+                        throw Exception("Failed to get CardAuth certificate: ${toHex(certResponse.takeLast(2).toByteArray())}")
+                    }
                 }
+                cardAuthKeyRef = KEY_REF_CARD_AUTH
+                Log.d(TAG, "Read CardAuth certificate from 5F C1 01 (keyRef=0x9E)")
             }
 
             return extractCertDer(certResponse)
@@ -112,10 +146,14 @@ class PivReader(
     
     fun performPoP(cert: X509Certificate): Boolean {
         val pubKey = cert.publicKey
+        val pivAlg = algorithmResolver.resolve(pubKey)
+
+        if (pivAlg is PqcPivAlgorithm && (pivAlg == PqcPivAlgorithm.ML_KEM_768 || pivAlg == PqcPivAlgorithm.ML_KEM_1024)) {
+            return performKemCakPoP(cert, pivAlg)
+        }
+
         val nonce = ByteArray(64)
         SecureRandom().nextBytes(nonce)
-
-        val pivAlg = algorithmResolver.resolve(pubKey)
         val algRef: Byte = pivAlg.algId
         val sigAlg: String = pivAlg.jcaSignatureAlgorithm
             ?: throw Exception("Algorithm ${pivAlg.displayName} does not support signing")
@@ -165,7 +203,11 @@ class PivReader(
         
         val payload = tlv.toByteArray()
         
-        val resp = sendGeneralAuthenticate(algRef, payload)
+        var resp = sendGeneralAuthenticate(algRef, cardAuthKeyRef, payload)
+        if (!isSuccess(resp) && pivAlg is PqcPivAlgorithm) {
+            Log.d(TAG, "NIST PQC algId 0x${String.format("%02X", algRef)} failed (${toHex(resp.takeLast(2).toByteArray())}), retrying Yubico Beta 0x${String.format("%02X", pivAlg.legacyAlgId)}")
+            resp = sendGeneralAuthenticate(pivAlg.legacyAlgId, KEY_REF_CARD_AUTH, payload)
+        }
         if (!isSuccess(resp)) {
             throw Exception("GENERAL AUTHENTICATE failed: ${toHex(resp.takeLast(2).toByteArray())}")
         }
@@ -182,16 +224,64 @@ class PivReader(
         return sig.verify(sigBytes)
     }
 
-    private fun sendGeneralAuthenticate(algRef: Byte, payload: ByteArray): ByteArray {
+    @SuppressLint("NewApi")
+    private fun performKemCakPoP(cert: X509Certificate, pivAlg: PqcPivAlgorithm): Boolean {
+        if (Build.VERSION.SDK_INT < 36) {
+            throw Exception("ML-KEM Card Authentication requires Android 16+ (API 36+)")
+        }
+        val suiteId = pivAlg.cakCipherSuiteId
+            ?: throw Exception("No CAK cipher suite for ${pivAlg.displayName}")
+
+        val chuidResp = transceive(GET_DATA_CHUID)
+        if (!isSuccess(chuidResp)) {
+            throw Exception("Failed to read CHUID for GUID: ${toHex(chuidResp.takeLast(2).toByteArray())}")
+        }
+        val guid = PivCrypto.extractChuidGuid(chuidResp)
+
+        val kem = KEM.getInstance(pivAlg.displayName)
+        val encap = kem.newEncapsulator(cert.publicKey).encapsulate()
+        val ct = encap.encapsulation()
+        val sharedSecret = encap.key().encoded
+            ?: throw Exception("KEM shared secret encoding unavailable")
+
+        // SP 800-73pt2 Section 4.1.8: 7C { 82 00 81 <len> <ct> }
+        val tlv = ByteArrayOutputStream()
+        tlv.write(0x7C)
+        val len81 = ct.size
+        val len81Size = if (len81 < 0x80) 1 else if (len81 <= 0xFF) 2 else 3
+        val totalLen = 2 + 1 + len81Size + len81
+        writeTlvLength(tlv, totalLen)
+        tlv.write(0x82)
+        tlv.write(0x00)
+        tlv.write(0x81)
+        writeTlvLength(tlv, len81)
+        tlv.write(ct)
+
+        val resp = sendGeneralAuthenticate(suiteId, cardAuthKeyRef, tlv.toByteArray())
+        if (!isSuccess(resp)) {
+            java.util.Arrays.fill(sharedSecret, 0.toByte())
+            throw Exception("KEM GENERAL AUTHENTICATE failed: ${toHex(resp.takeLast(2).toByteArray())}")
+        }
+        val response82 = extractSignatureFrom7C(resp)
+        return PivCrypto.verifyKemCakConfirmation(
+            guid = guid,
+            ct = ct,
+            sharedSecret = sharedSecret,
+            response82 = response82,
+            isKem1024 = (pivAlg == PqcPivAlgorithm.ML_KEM_1024)
+        )
+    }
+
+    private fun sendGeneralAuthenticate(algRef: Byte, keyRef: Byte, payload: ByteArray): ByteArray {
         if (payload.size <= 250) {
             val cmd = ByteArrayOutputStream()
-            cmd.write(byteArrayOf(0x00, 0x87.toByte(), algRef, 0x9E.toByte(), payload.size.toByte()))
+            cmd.write(byteArrayOf(0x00, 0x87.toByte(), algRef, keyRef, payload.size.toByte()))
             cmd.write(payload)
             cmd.write(0x00)
             return transceive(cmd.toByteArray())
         } else if (isoDep.isExtendedLengthApduSupported) {
             val cmd = ByteArrayOutputStream()
-            cmd.write(byteArrayOf(0x00, 0x87.toByte(), algRef, 0x9E.toByte(), 0x00))
+            cmd.write(byteArrayOf(0x00, 0x87.toByte(), algRef, keyRef, 0x00))
             cmd.write((payload.size shr 8) and 0xFF)
             cmd.write(payload.size and 0xFF)
             cmd.write(payload)
@@ -207,7 +297,7 @@ class PivReader(
                 val cla = if (isLast) 0x00.toByte() else 0x10.toByte()
                 
                 val cmd = ByteArrayOutputStream()
-                cmd.write(byteArrayOf(cla, 0x87.toByte(), algRef, 0x9E.toByte(), chunkLen.toByte()))
+                cmd.write(byteArrayOf(cla, 0x87.toByte(), algRef, keyRef, chunkLen.toByte()))
                 cmd.write(payload, offset, chunkLen)
                 if (isLast) cmd.write(0x00)
                 
